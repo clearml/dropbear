@@ -166,14 +166,16 @@ jobs:
 
           # GitHub refuses a review request from the PR's own author, which is whoever
           # owns SYNC_TOKEN - so ask everyone else on the list.
+          # `|| true` because grep exits 1 when the author is the only name on the list,
+          # which pipefail would otherwise turn into a step failure.
           author=$(gh api user --jq .login)
-          reviewers=$(printf '%s' "$ASSIGNEES" | tr ',' '\n' | grep -vxF "$author" | paste -sd, -)
+          reviewers=$(printf '%s' "$ASSIGNEES" | tr ',' '\n' | grep -vxF "$author" | paste -sd, - || true)
 
           args=(--base master --head "$BRANCH"
                 --title "Update $VERSION (sync upstream $BASE..$LATEST)"
                 --assignee "$ASSIGNEES"
                 --body-file /tmp/pr-body.md)
-          [ -n "$reviewers" ] && args+=(--reviewer "$reviewers")
+          if [ -n "$reviewers" ]; then args+=(--reviewer "$reviewers"); fi
 
           url=$(gh pr create "${args[@]}")
 
