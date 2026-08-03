@@ -9,9 +9,7 @@
 #                      and merging that PR publishes the release)
 #   conflicts       -> opens an issue naming the conflicting files, changes nothing
 #
-# Split in two on purpose: `check` is cheap and ungated, so a quiet night finishes in
-# seconds without asking anyone anything. Only `sync` uses the sync-upstream
-# environment, so its approval request appears when there is a release to take.
+# Only the `sync` job is gated, so a check with no new release is not gated for approval.
 name: clearml-sync
 
 on:
@@ -72,10 +70,7 @@ jobs:
     needs: check
     if: needs.check.outputs.needed == 'true'
     runs-on: ubuntu-24.04
-    # SYNC_TOKEN lives in this environment, so only this job can read it. A sync applies
-    # upstream's delta including any changes to .github/workflows/*, and those workflows
-    # then run here - naming the environment keeps the token out of their reach.
-    environment: sync-upstream
+    environment: sync-upstream # holds SYNC_TOKEN, closed access
     env:
       BASE: ${{ needs.check.outputs.base }}
       LATEST: ${{ needs.check.outputs.latest }}
@@ -164,10 +159,7 @@ jobs:
           git commit -m "Update $VERSION (sync upstream $BASE..$LATEST)"
           git push origin "$BRANCH"
 
-          # GitHub refuses a review request from the PR's own author, which is whoever
-          # owns SYNC_TOKEN - so ask everyone else on the list.
-          # `|| true` because grep exits 1 when the author is the only name on the list,
-          # which pipefail would otherwise turn into a step failure.
+          # a PR's author cannot be asked to review it; `|| true` for when they are the only name
           author=$(gh api user --jq .login)
           reviewers=$(printf '%s' "$ASSIGNEES" | tr ',' '\n' | grep -vxF "$author" | paste -sd, - || true)
 
