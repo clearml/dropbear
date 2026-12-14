@@ -22,6 +22,19 @@ permissions:
   issues: write
 
 jobs:
+  # GitHub switches a public repo's scheduled workflows off after 60 days without
+  # repository activity, and upstream releases are often further apart. Re-enabling
+  # this workflow on every run is meant to keep the nightly check on.
+  keepalive:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write # only to re-enable this workflow
+    steps:
+      - name: Keep this workflow enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/clearml-sync.yml/enable"
+
   check:
     runs-on: ubuntu-24.04
     outputs:
