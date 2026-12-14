@@ -7,7 +7,10 @@
 #      as the user the server runs as               (src/svr-auth.c)
 #   2. a wrong password is still rejected           (src/svr-auth.c)
 #   3. SFTPSERVER_PATH picks the sftp-server binary (src/svr-chansession.c)
-#   4. without DROPBEAR_CLEARML_FIXED_PASSWORD there is no password bypass
+#   4. a user's public key still logs in, from the authorized_keys of the user the
+#      server runs as (the username is remapped the same way as in 1)
+#   5. the key exchange can be post-quantum (mlkem768x25519 / sntrup761x25519)
+#   6. without DROPBEAR_CLEARML_FIXED_PASSWORD there is no password bypass
 #
 # Usage:
 #   ./build.sh && ./build_openssh_sftp_server.sh    # produce the binaries first
@@ -41,6 +44,9 @@ cleanup() {
 	rm -rf "$tmp_dir"
 }
 trap cleanup EXIT
+
+# The client key for case 4, installed as authorized_keys by start_server.
+ssh-keygen -q -t ed25519 -N '' -C clearml-test -f "$tmp_dir/user_key" || exit 2
 
 # --- ssh/sftp without an interactive prompt -----------------------------------
 # SSH_ASKPASS_REQUIRE=force makes OpenSSH ask this helper for the password even
@@ -83,9 +89,10 @@ wait_for_ssh_banner() {
 start_server() {
 	docker rm -f "$container" >/dev/null 2>&1
 	docker run -d --name "$container" --platform "$platform" --user 1000 \
-		-p "$port:$port" -v "$bin_dir:/dropbear:ro" \
+		-p "$port:$port" -v "$bin_dir:/dropbear:ro" -v "$tmp_dir/user_key.pub:/user_key.pub:ro" \
 		-e SFTPSERVER_PATH=/dropbear/sftp-server "$@" \
 		"$image" sh -c "
+			mkdir -m 700 -p \$HOME/.ssh && install -m 600 /user_key.pub \$HOME/.ssh/authorized_keys &&
 			/dropbear/dropbearmulti dropbearkey -t ed25519 -f /tmp/hostkey >/dev/null &&
 			exec /dropbear/dropbearmulti dropbear -e -F -p $port -r /tmp/hostkey" >/dev/null || return 1
 	wait_for_ssh_banner
@@ -103,7 +110,7 @@ done
 docker run --rm --platform "$platform" -v "$bin_dir:/dropbear:ro" "$image" \
 	/dropbear/dropbearmulti dropbear -V || exit 2
 
-# --- cases 1-3: server started WITH the fixed password ------------------------
+# --- cases 1-5: server started WITH the fixed password ------------------------
 start_server -e "DROPBEAR_CLEARML_FIXED_PASSWORD=$password" || exit 2
 
 # Any username is accepted and remapped to the user the server runs as (uid 1000).
@@ -133,7 +140,29 @@ else
 	fail "SFTP round-trip ($(tr '\n' ' ' <"$tmp_dir/sftp.log"))"
 fi
 
-# --- case 4: server started WITHOUT the fixed password ------------------------
+# Public-key login. Options before "${ssh_opts[@]}" win, so these override its
+# password-only settings.
+key_opts=(-o PreferredAuthentications=publickey -o PubkeyAuthentication=yes
+	-o IdentitiesOnly=yes -i "$tmp_dir/user_key" -o BatchMode=yes)
+if out=$(ssh "${key_opts[@]}" "${ssh_opts[@]}" anyuser@localhost 'echo READY_$(id -u)' 2>"$tmp_dir/err") &&
+	[ "$out" = "READY_1000" ]; then
+	pass "public-key login as any user, remapped to uid 1000"
+else
+	fail "public-key login (got '${out:-}', stderr: $(tr '\n' ' ' <"$tmp_dir/err"))"
+fi
+
+# Offer only the post-quantum hybrids this client knows; logging in proves the
+# server agreed to one of them.
+pq_kex=$(ssh -Q kex | grep -xE 'mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh.com)?' | paste -sd, -)
+if [ -z "$pq_kex" ]; then
+	fail "post-quantum key exchange: this OpenSSH client supports none"
+elif ssh -o "KexAlgorithms=$pq_kex" "${key_opts[@]}" "${ssh_opts[@]}" anyuser@localhost true 2>"$tmp_dir/err"; then
+	pass "post-quantum key exchange ($pq_kex)"
+else
+	fail "post-quantum key exchange ($pq_kex; stderr: $(tr '\n' ' ' <"$tmp_dir/err"))"
+fi
+
+# --- case 6: server started WITHOUT the fixed password ------------------------
 start_server || exit 2
 if TEST_PASSWORD="$password" ssh "${ssh_opts[@]}" anyuser@localhost true 2>/dev/null; then
 	fail "login succeeded with DROPBEAR_CLEARML_FIXED_PASSWORD unset - auth bypass!"
